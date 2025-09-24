@@ -1,0 +1,970 @@
+answer_uid,answer
+20250805124138_a44e028e-6924-410d-9aae-976247379418,"WITH fiscal_year_dates AS (
+    SELECT
+        CASE
+            WHEN month(current_date) >= 4
+                THEN date_parse(cast(year(current_date) AS varchar) || '-04-01', '%Y-%m-%d')
+            ELSE date_parse(cast(year(current_date) - 1 AS varchar) || '-04-01', '%Y-%m-%d')
+        END AS fy_start,
+        CASE
+            WHEN month(current_date) >= 4
+                THEN date_parse(cast(year(current_date) + 1 AS varchar) || '-03-31', '%Y-%m-%d')
+            ELSE date_parse(cast(year(current_date) AS varchar) || '-03-31', '%Y-%m-%d')
+        END AS fy_end
+)
+SELECT
+    'Primary' AS sale_type,
+    AVG(CAST(sap.Amount AS DOUBLE) / NULLIF(CAST(sap.Invoice_Quantity AS DOUBLE), 0)) AS avg_selling_price
+FROM mysql.analyticsdev.sap_invoice_sales_with_asm sap
+CROSS JOIN fiscal_year_dates fyd
+WHERE
+    (
+        LOWER(sap.Product_Name) LIKE '%bondtite super strength 1.8 kg%'
+        OR LOWER(sap.Product_Name) LIKE '%bondtite super strength 1.8 kg (s)%'
+        OR LOWER(sap.Product_Name) LIKE '%bondtite super strength 1.8 kg (t)%'
+        OR LOWER(sap.Product_Name) LIKE '%bondtite super strength 1.8 kg (v)%'
+    )
+    AND CAST(sap.Invoice_Date AS DATE) BETWEEN CAST(fyd.fy_start AS DATE) AND CAST(fyd.fy_end AS DATE)
+
+UNION ALL
+
+SELECT
+    'Secondary' AS sale_type,
+    AVG(CAST(ripmi.Secondary_Sales AS DOUBLE) / NULLIF(CAST(ripmi.Order_Qty AS DOUBLE), 0)) AS avg_selling_price
+FROM mysql.analyticsdev.retailer_item_performance_monthly_insights386 ripmi
+CROSS JOIN fiscal_year_dates fyd
+WHERE
+    (
+        LOWER(ripmi.Product_Name) LIKE '%bondtite super strength 1.8 kg%'
+        OR LOWER(ripmi.Product_Name) LIKE '%bondtite super strength 1.8 kg (s)%'
+        OR LOWER(ripmi.Product_Name) LIKE '%bondtite super strength 1.8 kg (t)%'
+        OR LOWER(ripmi.Product_Name) LIKE '%bondtite super strength 1.8 kg (v)%'
+    )
+    AND CAST(ripmi.Bill_Date AS DATE) BETWEEN CAST(fyd.fy_start AS DATE) AND CAST(fyd.fy_end AS DATE)"
+20250806082806_ba7688d8-2ed3-4d72-8b0a-f0dbdbe020f7,"WITH fiscal_years AS (
+    -- Calculate Indian fiscal year start and end for current and previous year
+    SELECT
+        -- Current fiscal year: starts 1st April last year if today before April, else 1st April this year
+        CASE 
+            WHEN EXTRACT(month FROM CURRENT_DATE) >= 4 
+                THEN DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH, '%Y-%m-%d')
+            ELSE DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) - INTERVAL '9' MONTH, '%Y-%m-%d')
+        END AS this_year_start,
+        CURRENT_DATE AS today,
+        -- Last year fiscal: 1st April of previous year to same day last year
+        CASE 
+            WHEN EXTRACT(month FROM CURRENT_DATE) >= 4 
+                THEN DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) - INTERVAL '9' MONTH, '%Y-%m-%d')
+            ELSE DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) - INTERVAL '21' MONTH, '%Y-%m-%d')
+        END AS last_year_start,
+        CASE 
+            WHEN EXTRACT(month FROM CURRENT_DATE) >= 4 
+                THEN DATE_FORMAT(CURRENT_DATE - INTERVAL '1' YEAR, '%Y-%m-%d')
+            ELSE DATE_FORMAT(CURRENT_DATE - INTERVAL '1' YEAR, '%Y-%m-%d')
+        END AS last_year_today
+),
+ytd_primary_sales AS (
+    SELECT
+        s.Distributor_Code,
+        -- FILTER: mysql.analyticsdev.sap_invoice_sales_with_asm.Invoice_Date BETWEEN this_year_start AND today
+        SUM(CAST(s.Amount AS DOUBLE)) AS this_year_ytd_sale,
+        0.0 AS last_year_ytd_sale
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm s
+    CROSS JOIN fiscal_years fy
+    WHERE s.Invoice_Date BETWEEN DATE_PARSE(fy.this_year_start, '%Y-%m-%d') AND fy.today
+    GROUP BY s.Distributor_Code
+
+    UNION ALL
+
+    SELECT
+        s.Distributor_Code,
+        0.0 AS this_year_ytd_sale,
+        SUM(CAST(s.Amount AS DOUBLE)) AS last_year_ytd_sale
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm s
+    CROSS JOIN fiscal_years fy
+    WHERE s.Invoice_Date BETWEEN DATE_PARSE(fy.last_year_start, '%Y-%m-%d') AND DATE_PARSE(fy.last_year_today, '%Y-%m-%d')
+    GROUP BY s.Distributor_Code
+),
+agg_sales AS (
+    SELECT
+        Distributor_Code,
+        SUM(this_year_ytd_sale) AS this_year_ytd_sale,
+        SUM(last_year_ytd_sale) AS last_year_ytd_sale
+    FROM ytd_primary_sales
+    GROUP BY Distributor_Code
+),
+growth_calc AS (
+    SELECT
+        Distributor_Code,
+        this_year_ytd_sale,
+        last_year_ytd_sale,
+        CASE 
+            WHEN last_year_ytd_sale = 0 THEN NULL
+            ELSE ((this_year_ytd_sale - last_year_ytd_sale) / last_year_ytd_sale) * 100
+        END AS growth_pct
+    FROM agg_sales
+)
+SELECT
+    Distributor_Code,
+    this_year_ytd_sale,
+    last_year_ytd_sale,
+    growth_pct
+FROM growth_calc
+WHERE growth_pct > 30
+ORDER BY growth_pct DESC
+LIMIT 15"
+20250823063140_d1dac0b8-0fb6-4c0d-a75a-ceb4f208093e,"SELECT
+    SUM(CAST(Invoice_Quantity AS DOUBLE)) AS total_pieces_sold
+FROM
+    mysql.analyticsdev.sap_invoice_sales_with_asm
+WHERE
+    Product_Name = 'BONDTITE QUICK 0.5 GM'
+    AND Unit = 'PCS'
+    AND CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-%d') AS TIMESTAMP) >= CAST('2025-04-01' AS TIMESTAMP)
+    AND CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-%d') AS TIMESTAMP) <= CAST('2025-07-31' AS TIMESTAMP)"
+20250823063149_ebdafa89-b143-4eba-a46d-2599b8be405d,"SELECT
+    SUM(Total_Visit) AS total_visits_july_2025,
+    SUM(Productive_Visit) AS productive_visits_july_2025
+FROM
+    mysql.analyticsdev.retailer_performance_monthly_insights386
+WHERE
+    Division_Name = 'Maintenance'
+    AND DATE_FORMAT(Bill_Date, '%Y-%m') = '2025-07'"
+20250823063156_afae80c7-1480-4590-a1f7-7868a87d8c8e,"SELECT
+    Division_Name,
+    -- July 2025 billed outlets with 'Regular' classification
+    COUNT(DISTINCT CASE 
+        WHEN DATE_FORMAT(Bill_Date, '%Y-%m') = '2025-07'
+             AND lower(updated_regularity_ason) = 'regular'
+             AND CAST(Secondary_Sales AS DOUBLE) > 0
+        THEN Party_Code END) AS billed_outlets_july_2025,
+    -- June 2025 billed outlets with 'Regular' classification
+    COUNT(DISTINCT CASE 
+        WHEN DATE_FORMAT(Bill_Date, '%Y-%m') = '2025-06'
+             AND lower(updated_regularity_ason) = 'regular'
+             AND CAST(Secondary_Sales AS DOUBLE) > 0
+        THEN Party_Code END) AS billed_outlets_june_2025
+FROM
+    mysql.analyticsdev.retailer_performance_monthly_insights386
+WHERE
+    (
+        DATE_FORMAT(Bill_Date, '%Y-%m') = '2025-07'
+        OR
+        DATE_FORMAT(Bill_Date, '%Y-%m') = '2025-06'
+    )
+GROUP BY
+    Division_Name
+ORDER BY
+    Division_Name"
+20250823064245_d3d2617b-2f74-4973-ad7e-aac25e62e917,"SELECT
+    Budget_Subgroup,
+    SUM(
+        CASE 
+            WHEN Invoice_Date >= DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH
+             AND Invoice_Date <= CURRENT_DATE
+                THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END
+    ) AS ytd_sales,
+    SUM(
+        CASE 
+            WHEN Invoice_Date >= DATE_TRUNC('year', CURRENT_DATE - INTERVAL '1' YEAR) + INTERVAL '3' MONTH
+             AND Invoice_Date <= CURRENT_DATE - INTERVAL '1' YEAR
+                THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END
+    ) AS lytd_sales,
+    (
+        (
+            SUM(
+                CASE 
+                    WHEN Invoice_Date >= DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH
+                     AND Invoice_Date <= CURRENT_DATE
+                        THEN CAST(Amount AS DOUBLE)
+                    ELSE 0
+                END
+            )
+            -
+            SUM(
+                CASE 
+                    WHEN Invoice_Date >= DATE_TRUNC('year', CURRENT_DATE - INTERVAL '1' YEAR) + INTERVAL '3' MONTH
+                     AND Invoice_Date <= CURRENT_DATE - INTERVAL '1' YEAR
+                        THEN CAST(Amount AS DOUBLE)
+                    ELSE 0
+                END
+            )
+        )
+        / NULLIF(
+            SUM(
+                CASE 
+                    WHEN Invoice_Date >= DATE_TRUNC('year', CURRENT_DATE - INTERVAL '1' YEAR) + INTERVAL '3' MONTH
+                     AND Invoice_Date <= CURRENT_DATE - INTERVAL '1' YEAR
+                        THEN CAST(Amount AS DOUBLE)
+                    ELSE 0
+                END
+            ), 0
+        ) * 100
+    ) AS goly_percent_growth
+FROM
+    mysql.analyticsdev.sap_invoice_sales_with_asm
+WHERE
+    Division_Name = 'Construction'
+GROUP BY
+    Budget_Subgroup
+ORDER BY
+    goly_percent_growth DESC
+LIMIT 10"
+20250824093028_7fdf515c-9840-42ef-a553-cfb016c13bf2,"SELECT
+    CAST(DATE_FORMAT(Bill_Date, '%Y-%m-01') AS DATE) AS month_start,
+    COUNT(DISTINCT Party_Code) AS billed_outlet_count
+FROM
+    mysql.analyticsdev.retailer_performance_monthly_insights386
+WHERE
+    Division_Name = 'Wood'
+    AND CAST(Secondary_Sales AS DOUBLE) > 0
+    AND Bill_Date BETWEEN 
+        CAST(DATE_FORMAT(DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '6' MONTH, '%Y-%m-01') AS DATE)
+        AND CAST(DATE_FORMAT(DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1' DAY, '%Y-%m-%d') AS DATE)
+GROUP BY
+    CAST(DATE_FORMAT(Bill_Date, '%Y-%m-01') AS DATE)
+ORDER BY
+    month_start ASC"
+20250824093539_d5d3f5e1-49b3-4a14-babc-e3ae8ff52a18,"SELECT
+    CAST(
+        (
+            SUM(CASE 
+                    WHEN Bill_Date BETWEEN date_trunc('quarter', CURRENT_DATE)
+                        AND CURRENT_DATE
+                    THEN CAST(Secondary_Sales AS DOUBLE)
+                    ELSE 0
+                END)
+            -
+            SUM(CASE 
+                    WHEN Bill_Date BETWEEN date_trunc('quarter', CURRENT_DATE) - INTERVAL '1' YEAR
+                        AND CURRENT_DATE - INTERVAL '1' YEAR
+                    THEN CAST(Secondary_Sales AS DOUBLE)
+                    ELSE 0
+                END)
+        ) AS DOUBLE
+    )
+    /
+    NULLIF(
+        SUM(CASE 
+                WHEN Bill_Date BETWEEN date_trunc('quarter', CURRENT_DATE) - INTERVAL '1' YEAR
+                    AND CURRENT_DATE - INTERVAL '1' YEAR
+                THEN CAST(Secondary_Sales AS DOUBLE)
+                ELSE 0
+            END),
+        0
+    )
+    * 100 AS qtd_goly_percentage_growth
+FROM mysql.analyticsdev.retailer_performance_monthly_insights386
+WHERE Division_Name = 'Wood'
+    AND (
+        Bill_Date BETWEEN date_trunc('quarter', CURRENT_DATE) AND CURRENT_DATE
+        OR
+        Bill_Date BETWEEN date_trunc('quarter', CURRENT_DATE) - INTERVAL '1' YEAR AND CURRENT_DATE - INTERVAL '1' YEAR
+    )"
+20250825061106_998672a9-96f5-405b-9a3b-60668f452878,"SELECT
+    Budget_Subgroup,
+    SUM(CASE 
+            WHEN Invoice_Date BETWEEN 
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+                AND
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY, '%Y-%m-%d') AS TIMESTAMP)
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END) AS turnover_q1_current_fy,
+    SUM(CASE 
+            WHEN Invoice_Date BETWEEN 
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+                AND
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END) AS turnover_q1_previous_fy,
+    (SUM(CASE 
+            WHEN Invoice_Date BETWEEN 
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+                AND
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY, '%Y-%m-%d') AS TIMESTAMP)
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END)
+     -
+     SUM(CASE 
+            WHEN Invoice_Date BETWEEN 
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+                AND
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END)
+    ) AS turnover_difference,
+    (CAST(
+        SUM(CASE 
+                WHEN Invoice_Date BETWEEN 
+                    CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+                    AND
+                    CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY, '%Y-%m-%d') AS TIMESTAMP)
+                THEN CAST(Amount AS DOUBLE)
+                ELSE 0
+            END)
+        - 
+        SUM(CASE 
+                WHEN Invoice_Date BETWEEN 
+                    CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+                    AND
+                    CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+                THEN CAST(Amount AS DOUBLE)
+                ELSE 0
+            END)
+        AS DOUBLE
+    ) / NULLIF(
+        SUM(CASE 
+                WHEN Invoice_Date BETWEEN 
+                    CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+                    AND
+                    CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+                THEN CAST(Amount AS DOUBLE)
+                ELSE 0
+            END), 0
+    ) * 100) AS degrowth_percentage
+FROM
+    mysql.analyticsdev.sap_invoice_sales_with_asm
+GROUP BY
+    Budget_Subgroup
+HAVING
+    SUM(CASE 
+            WHEN Invoice_Date BETWEEN 
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+                AND
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY, '%Y-%m-%d') AS TIMESTAMP)
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END)
+    <
+    SUM(CASE 
+            WHEN Invoice_Date BETWEEN 
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+                AND
+                CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '30' DAY - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END)
+-- FILTER: mysql.analyticsdev.sap_invoice_sales_with_asm.Invoice_Date BETWEEN Q1 current FY and Q1 previous FY"
+20250820100107_a61b0d64-b948-4280-adab-86b5d636d423,"-- Task: Find number of customers billed in previous YTD but NOT in current YTD, and total lost billed value
+
+WITH
+-- Define Previous YTD and Current YTD date ranges
+date_ranges AS (
+    SELECT
+        -- Previous YTD: 2024-04-01 to 2024-08-20
+        DATE '2024-04-01' AS prev_ytd_start,
+        DATE '2024-08-20' AS prev_ytd_end,
+        -- Current YTD: 2025-04-01 to 2025-08-20
+        DATE '2025-04-01' AS curr_ytd_start,
+        DATE '2025-08-20' AS curr_ytd_end
+),
+
+-- Customers billed in Previous YTD
+prev_ytd_billed AS (
+    SELECT
+        Customer_Code,
+        SUM(CAST(Turnover AS DOUBLE)) AS prev_ytd_turnover
+    FROM mysql.analyticsdev.uk_item_master386_view_table3866
+    -- FILTER: mysql.analyticsdev.uk_item_master386_view_table3866.Dispatch_date >= 2024-04-01
+    -- FILTER: mysql.analyticsdev.uk_item_master386_view_table3866.Dispatch_date <= 2024-08-20
+    WHERE Dispatch_date >= (SELECT prev_ytd_start FROM date_ranges)
+      AND Dispatch_date <= (SELECT prev_ytd_end FROM date_ranges)
+    GROUP BY Customer_Code
+),
+
+-- Customers billed in Current YTD
+curr_ytd_billed AS (
+    SELECT
+        Customer_Code
+    FROM mysql.analyticsdev.uk_item_master386_view_table3866
+    -- FILTER: mysql.analyticsdev.uk_item_master386_view_table3866.Dispatch_date >= 2025-04-01
+    -- FILTER: mysql.analyticsdev.uk_item_master386_view_table3866.Dispatch_date <= 2025-08-20
+    WHERE Dispatch_date >= (SELECT curr_ytd_start FROM date_ranges)
+      AND Dispatch_date <= (SELECT curr_ytd_end FROM date_ranges)
+    GROUP BY Customer_Code
+)
+
+SELECT
+    COUNT(*) AS num_unbilled_customers,
+    COALESCE(SUM(prev_ytd_turnover), 0) AS total_lost_billed_value
+FROM prev_ytd_billed p
+LEFT JOIN curr_ytd_billed c
+    ON p.Customer_Code = c.Customer_Code
+WHERE c.Customer_Code IS NULL"
+20250820101430_bd716d51-ed3f-46a3-a8f2-a77f23e0d208,"-- Q: Which product groups are contributing to degrowth in turnover during Q1 of the current fiscal year?
+
+WITH fiscal_dates AS (
+    SELECT
+        -- Calculate Q1 start and end for current FY
+        CAST(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH AS DATE) AS fy_start, -- 2025-04-01
+        CAST(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '6' MONTH - INTERVAL '1' DAY AS DATE) AS fy_q1_end, -- 2025-06-30
+        -- Calculate Q1 start and end for previous FY
+        CAST(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH - INTERVAL '1' YEAR AS DATE) AS prev_fy_start, -- 2024-04-01
+        CAST(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '6' MONTH - INTERVAL '1' DAY - INTERVAL '1' YEAR AS DATE) AS prev_fy_q1_end -- 2024-06-30
+),
+
+turnover_by_group AS (
+    SELECT
+        im.Product_Group_b,
+        -- Current FY Q1 turnover
+        SUM(CAST(im.Turnover AS DOUBLE)) FILTER (
+            WHERE 
+                CAST(im.Dispatch_date AS DATE) >= fd.fy_start
+                AND CAST(im.Dispatch_date AS DATE) <= fd.fy_q1_end
+        ) AS turnover_q1,
+        -- Previous FY Q1 turnover
+        SUM(CAST(im.Turnover AS DOUBLE)) FILTER (
+            WHERE 
+                CAST(im.Dispatch_date AS DATE) >= fd.prev_fy_start
+                AND CAST(im.Dispatch_date AS DATE) <= fd.prev_fy_q1_end
+        ) AS turnover_q1_ly
+    FROM
+        mysql.analyticsdev.uk_item_master386_view_table3866 im
+        CROSS JOIN fiscal_dates fd
+    GROUP BY
+        im.Product_Group_b
+)
+
+SELECT
+    Product_Group_b,
+    turnover_q1,
+    turnover_q1_ly,
+    -- Calculate degrowth percentage (negative growth)
+    CASE 
+        WHEN ABS(turnover_q1_ly) > 0 THEN ROUND(100.0 * (turnover_q1 - turnover_q1_ly) / ABS(turnover_q1_ly), 2)
+        ELSE NULL
+    END AS growth_pct
+FROM
+    turnover_by_group
+WHERE
+    turnover_q1 < turnover_q1_ly -- Only product groups with degrowth
+ORDER BY
+    growth_pct ASC, turnover_q1 ASC"
+20250822070954_53bd3fd2-ce91-42ed-87af-2c22ca652995,"SELECT
+    'BONDTITE FAST AND CLEAR TUBE' AS product_group, -- FILTER: mysql.analyticsdev.sap_invoice_sales_with_asm.Budget_Subgroup = 'BONDTITE FAST AND CLEAR TUBE'
+    SUM(
+        CASE
+            WHEN Invoice_Date >= DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH
+             AND Invoice_Date <= CURRENT_DATE
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END
+    ) AS sale_ytd,
+    SUM(
+        CASE
+            WHEN Invoice_Date >= (DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH) - INTERVAL '1' YEAR
+             AND Invoice_Date <= CURRENT_DATE - INTERVAL '1' YEAR
+            THEN CAST(Amount AS DOUBLE)
+            ELSE 0
+        END
+    ) AS sale_lytd,
+    (
+        (
+            SUM(
+                CASE
+                    WHEN Invoice_Date >= DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH
+                     AND Invoice_Date <= CURRENT_DATE
+                    THEN CAST(Amount AS DOUBLE)
+                    ELSE 0
+                END
+            )
+            -
+            SUM(
+                CASE
+                    WHEN Invoice_Date >= (DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH) - INTERVAL '1' YEAR
+                     AND Invoice_Date <= CURRENT_DATE - INTERVAL '1' YEAR
+                    THEN CAST(Amount AS DOUBLE)
+                    ELSE 0
+                END
+            )
+        )
+        /
+        NULLIF(
+            SUM(
+                CASE
+                    WHEN Invoice_Date >= (DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH) - INTERVAL '1' YEAR
+                     AND Invoice_Date <= CURRENT_DATE - INTERVAL '1' YEAR
+                    THEN CAST(Amount AS DOUBLE)
+                    ELSE 0
+                END
+            ), 0
+        )
+    ) * 100 AS goly_percent
+FROM
+    mysql.analyticsdev.sap_invoice_sales_with_asm
+WHERE
+    Budget_Subgroup = 'BONDTITE FAST AND CLEAR TUBE' -- FILTER: mysql.analyticsdev.sap_invoice_sales_with_asm.Budget_Subgroup = 'BONDTITE FAST AND CLEAR TUBE'"
+20250822083613_9ca70818-e9d4-44c6-926a-b123f620b80f,"WITH fiscal_dates AS (
+    SELECT
+        -- Calculate Q1 start and end for current and previous fiscal years
+        DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH AS fy_start,
+        DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '29' DAY AS fy_q1_end,
+        (DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH) - INTERVAL '1' YEAR AS ly_start,
+        (DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '29' DAY) - INTERVAL '1' YEAR AS ly_q1_end
+),
+q1_turnover AS (
+    SELECT
+        Budget_Subgroup,
+        -- Current FY Q1 turnover
+        SUM(CAST(Amount AS DOUBLE)) FILTER (
+            WHERE Invoice_Date >= fd.fy_start
+              AND Invoice_Date <= fd.fy_q1_end
+        ) AS turnover_q1,
+        -- Previous FY Q1 turnover
+        SUM(CAST(Amount AS DOUBLE)) FILTER (
+            WHERE Invoice_Date >= fd.ly_start
+              AND Invoice_Date <= fd.ly_q1_end
+        ) AS turnover_q1_ly
+    FROM
+        mysql.analyticsdev.sap_invoice_sales_with_asm s
+        CROSS JOIN fiscal_dates fd
+    GROUP BY
+        Budget_Subgroup
+)
+SELECT
+    Budget_Subgroup,
+    turnover_q1,
+    turnover_q1_ly,
+    -- GOLY calculation: ((This Q1 - Last Q1) / NULLIF(Last Q1, 0)) * 100
+    ((turnover_q1 - turnover_q1_ly) / NULLIF(turnover_q1_ly, 0)) * 100 AS goly_pct
+FROM
+    q1_turnover
+WHERE
+    ((turnover_q1 - turnover_q1_ly) / NULLIF(turnover_q1_ly, 0)) * 100 < 0
+-- Only product groups with negative growth
+ORDER BY
+    goly_pct ASC"
+20250822085135_f3f3f72c-c066-4f66-bc14-11c3497d4600,"SELECT
+    Division_Name,
+    COUNT(DISTINCT CASE WHEN SUM_secondary_sales > 0 THEN Party_Code END) AS pos_billed_outlets, -- POS billed outlets: sum(Secondary_Sales) > 0
+    COUNT(DISTINCT CASE WHEN SUM_order_value > 0 THEN Party_Code END) AS sfa_billed_outlets,      -- SFA billed outlets: sum(Order_Value) > 0
+    SUM(Productive_Visit) AS total_productive_visits,
+    SUM(Total_Visit) AS total_visits,
+    ROUND(
+        CASE 
+            WHEN SUM(Total_Visit) > 0 THEN (cast(SUM(Productive_Visit) as DOUBLE) / SUM(Total_Visit)) * 100
+            ELSE 0
+        END, 2
+    ) AS productivity_percent
+FROM (
+    SELECT
+        Division_Name,
+        Party_Code,
+        SUM(CAST(Secondary_Sales AS DOUBLE)) AS SUM_secondary_sales,
+        SUM(CAST(Order_Value AS DOUBLE)) AS SUM_order_value,
+        SUM(Productive_Visit) AS Productive_Visit,
+        SUM(Total_Visit) AS Total_Visit
+    FROM
+        mysql.analyticsdev.retailer_performance_monthly_insights386
+    WHERE
+        Bill_Date = CAST(DATE_FORMAT(DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1' DAY, '%Y-%m-%d 00:00:00') AS TIMESTAMP)
+        -- FILTER: Bill_Date matches last month's end date value format in database
+    GROUP BY
+        Division_Name,
+        Party_Code
+) outlet_summary
+GROUP BY
+    Division_Name
+ORDER BY
+    Division_Name"
+20250822100934_06a96fad-41bc-4656-80e9-389130c10d5c,"SELECT
+    Division_Name,
+    -- POS Billed Outlets: Outlets with sum(Secondary_Sales) > 0
+    COUNT(DISTINCT CASE WHEN pos_sales > 0 THEN Party_Code END) AS pos_billed_outlets,
+    -- SFA Billed Outlets: Outlets with sum(Order_Value) > 0
+    COUNT(DISTINCT CASE WHEN sfa_sales > 0 THEN Party_Code END) AS sfa_billed_outlets,
+    -- Productivity Percentage: (sum(Productive_Visit) / sum(Total_Visit)) * 100
+    CAST(SUM(Productive_Visit) AS DOUBLE) / NULLIF(SUM(Total_Visit), 0) * 100 AS productivity_percentage
+FROM (
+    SELECT
+        Division_Name,
+        Party_Code,
+        SUM(CAST(Secondary_Sales AS DOUBLE)) AS pos_sales,
+        SUM(CAST(Order_Value AS DOUBLE)) AS sfa_sales,
+        SUM(Productive_Visit) AS Productive_Visit,
+        SUM(Total_Visit) AS Total_Visit
+    FROM
+        mysql.analyticsdev.retailer_performance_monthly_insights386
+    WHERE
+        Bill_Date = CAST(DATE_FORMAT(
+            date_add('day', -1, date_trunc('month', CURRENT_DATE)), '%Y-%m-%d'
+        ) AS TIMESTAMP)
+    GROUP BY
+        Division_Name,
+        Party_Code
+) t
+GROUP BY
+    Division_Name"
+20250822101401_c62ff6d8-2aa0-4c5c-87e2-df88937c5350,"SELECT
+    ROUND(
+        SUM(CAST(r.Total_Visit AS DOUBLE)) 
+        / (COUNT(DISTINCT r.conper_Id) * 24), 2
+    ) AS avg_daily_visits_per_so
+FROM
+    mysql.analyticsdev.retailer_performance_monthly_insights386 r
+WHERE
+    EXTRACT(year FROM r.Bill_Date) = 2025
+    -- FILTER: mysql.analyticsdev.retailer_performance_monthly_insights386.Bill_Date year = 2025
+    AND EXTRACT(month FROM r.Bill_Date) = 6
+    -- FILTER: mysql.analyticsdev.retailer_performance_monthly_insights386.Bill_Date month = 6
+    AND CAST(r.Total_Visit AS DOUBLE) > 0
+    -- FILTER: mysql.analyticsdev.retailer_performance_monthly_insights386.Total_Visit > 0"
+20250813102518_bc4afb50-ef8c-4b1d-a995-c844153ce4f2,"SELECT
+    So_Name,
+    SUM(Total_Visit) AS total_visits,
+    SUM(Productive_Visit) AS productive_visits
+FROM
+    mysql.analyticsdev.retailer_performance_monthly_insights386
+WHERE
+    Division_Name = 'Maintenance'
+    AND ZSM_Name = 'GUNJAN SOLANKI'
+    AND Bill_Date >= DATE '2025-07-01'
+    AND Bill_Date < DATE '2025-08-01'
+GROUP BY
+    So_Name
+ORDER BY
+    So_Name"
+20250828093539_93a239f0-5c18-4ef0-82fc-32b080e2c030,"WITH
+-- CTE: Retailers who purchased ""BONDTITE FAST AND CLEAR CONTAINER"" in Current FY
+container_retailers_ytd AS (
+    SELECT
+        Universal_Zone,
+        Party_Code
+    FROM mysql.analyticsdev.retailer_item_performance_monthly_insights386
+    WHERE
+        Budget_Subgroup = 'BONDTITE FAST AND CLEAR CONTAINER'
+        AND CAST(Secondary_Sales AS DOUBLE) > 0
+        AND DATE_PARSE(DATE_FORMAT(Bill_Date, '%Y-%m-01'), '%Y-%m-%d')
+            BETWEEN DATE_PARSE(DATE_FORMAT(DATE_ADD('month', 3, DATE_TRUNC('year', CURRENT_DATE)), '%Y-%m-01'), '%Y-%m-%d')
+            AND DATE_PARSE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d')
+    GROUP BY Universal_Zone, Party_Code
+),
+-- CTE: Retailers who purchased ""BONDTITE FAST AND CLEAR TUBE"" in Current FY
+tube_retailers_ytd AS (
+    SELECT
+        Party_Code
+    FROM mysql.analyticsdev.retailer_item_performance_monthly_insights386
+    WHERE
+        Budget_Subgroup = 'BONDTITE FAST AND CLEAR TUBE'
+        AND CAST(Secondary_Sales AS DOUBLE) > 0
+        AND DATE_PARSE(DATE_FORMAT(Bill_Date, '%Y-%m-01'), '%Y-%m-%d')
+            BETWEEN DATE_PARSE(DATE_FORMAT(DATE_ADD('month', 3, DATE_TRUNC('year', CURRENT_DATE)), '%Y-%m-01'), '%Y-%m-%d')
+            AND DATE_PARSE(DATE_FORMAT(CURRENT_DATE, '%Y-%m-01'), '%Y-%m-%d')
+    GROUP BY Party_Code
+),
+
+-- CTE: Retailers who purchased ""BONDTITE FAST AND CLEAR CONTAINER"" in Previous FY
+container_retailers_lytd AS (
+    SELECT
+        Universal_Zone,
+        Party_Code
+    FROM mysql.analyticsdev.retailer_item_performance_monthly_insights386
+    WHERE
+        Budget_Subgroup = 'BONDTITE FAST AND CLEAR CONTAINER'
+        AND CAST(Secondary_Sales AS DOUBLE) > 0
+        AND DATE_PARSE(DATE_FORMAT(Bill_Date, '%Y-%m-01'), '%Y-%m-%d')
+            BETWEEN DATE_PARSE(DATE_FORMAT(DATE_ADD('year', -1, DATE_ADD('month', 3, DATE_TRUNC('year', CURRENT_DATE))), '%Y-%m-01'), '%Y-%m-%d')
+            AND DATE_PARSE(DATE_FORMAT(DATE_ADD('year', -1, CURRENT_DATE), '%Y-%m-01'), '%Y-%m-%d')
+    GROUP BY Universal_Zone, Party_Code
+),
+
+-- CTE: Retailers who purchased ""BONDTITE FAST AND CLEAR TUBE"" in Previous FY
+tube_retailers_lytd AS (
+    SELECT
+        Party_Code
+    FROM mysql.analyticsdev.retailer_item_performance_monthly_insights386
+    WHERE
+        Budget_Subgroup = 'BONDTITE FAST AND CLEAR TUBE'
+        AND CAST(Secondary_Sales AS DOUBLE) > 0
+        AND DATE_PARSE(DATE_FORMAT(Bill_Date, '%Y-%m-01'), '%Y-%m-%d')
+            BETWEEN DATE_PARSE(DATE_FORMAT(DATE_ADD('year', -1, DATE_ADD('month', 3, DATE_TRUNC('year', CURRENT_DATE))), '%Y-%m-01'), '%Y-%m-%d')
+            AND DATE_PARSE(DATE_FORMAT(DATE_ADD('year', -1, CURRENT_DATE), '%Y-%m-01'), '%Y-%m-%d')
+    GROUP BY Party_Code
+),
+
+-- CTE: Final YTD count per zone (retailers who bought CONTAINER but NOT TUBE)
+final_ytd AS (
+    SELECT
+        cr.Universal_Zone,
+        COUNT(DISTINCT cr.Party_Code) AS retailers_ytd
+    FROM container_retailers_ytd cr
+    LEFT JOIN tube_retailers_ytd tr
+        ON cr.Party_Code = tr.Party_Code
+    WHERE tr.Party_Code IS NULL
+    GROUP BY cr.Universal_Zone
+),
+
+-- CTE: Final LYTD count per zone (retailers who bought CONTAINER but NOT TUBE)
+final_lytd AS (
+    SELECT
+        cr.Universal_Zone,
+        COUNT(DISTINCT cr.Party_Code) AS retailers_lytd
+    FROM container_retailers_lytd cr
+    LEFT JOIN tube_retailers_lytd tr
+        ON cr.Party_Code = tr.Party_Code
+    WHERE tr.Party_Code IS NULL
+    GROUP BY cr.Universal_Zone
+)
+
+-- Final Output: Join YTD and LYTD, calculate GOLY
+SELECT
+    ytd.Universal_Zone,
+    ytd.retailers_ytd,
+    lytd.retailers_lytd,
+    (CAST(ytd.retailers_ytd AS DOUBLE) - CAST(lytd.retailers_lytd AS DOUBLE)) / NULLIF(CAST(lytd.retailers_lytd AS DOUBLE), 0) * 100 AS goly_percentage
+FROM final_ytd ytd
+LEFT JOIN final_lytd lytd
+    ON ytd.Universal_Zone = lytd.Universal_Zone
+ORDER BY ytd.Universal_Zone"
+20250828095357_d7090e89-aa13-4181-80bb-d7d3b45031c4,"SELECT
+  CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-01') AS TIMESTAMP) AS fiscal_month,
+  Budget_Subgroup,
+  SUM(
+    CASE
+      WHEN lower(Unit) IN ('pcs', 'piece', 'pieces') THEN CAST(Invoice_Quantity AS DOUBLE)
+      ELSE 0
+    END
+  ) AS total_pcs_sold
+FROM mysql.analyticsdev.sap_invoice_sales_with_asm
+WHERE
+  Budget_Subgroup IN (
+    'RESIBOND PREMIUM (3010|5010|HYBRID)',
+    'RESIBOND GP',
+    'BATHMATE'
+  )
+  AND CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-01') AS TIMESTAMP) BETWEEN CAST(DATE_FORMAT(DATE '2025-01-01', '%Y-%m-01') AS TIMESTAMP)
+    AND CAST(DATE_FORMAT(DATE '2025-07-01', '%Y-%m-01') AS TIMESTAMP)
+GROUP BY
+  CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-01') AS TIMESTAMP),
+  Budget_Subgroup
+ORDER BY
+  fiscal_month ASC,
+  Budget_Subgroup ASC"
+20250828104123_dd102d0a-3000-42e4-b7c2-63595cc8f868,"WITH
+-- Primary Sales Aggregation by Distributor for Last Completed Fiscal Quarter
+primary_sales AS (
+    SELECT
+        Distributor_Code,
+        Distributor_Name,
+        SUM(CAST(Amount AS DOUBLE)) AS total_primary_sales,
+        'dummy' AS join_key
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm
+    WHERE
+        Invoice_Date BETWEEN
+            CAST(DATE_FORMAT(DATE_TRUNC('quarter', CURRENT_DATE) - INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+            AND
+            CAST(DATE_FORMAT(DATE_TRUNC('quarter', CURRENT_DATE) - INTERVAL '1' DAY, '%Y-%m-%d') AS TIMESTAMP)
+    GROUP BY Distributor_Code, Distributor_Name
+),
+
+-- Secondary Sales Aggregation by Distributor for Last Completed Fiscal Quarter
+secondary_sales AS (
+    SELECT
+        Distributor_Code,
+        Distributor_name AS Distributor_Name,
+        SUM(CAST(Secondary_Sales AS DOUBLE)) AS total_secondary_sales,
+        'dummy' AS join_key
+    FROM mysql.analyticsdev.retailer_performance_monthly_insights386
+    WHERE
+        Bill_Date BETWEEN
+            CAST(DATE_FORMAT(DATE_TRUNC('quarter', CURRENT_DATE) - INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+            AND
+            CAST(DATE_FORMAT(DATE_TRUNC('quarter', CURRENT_DATE) - INTERVAL '1' DAY, '%Y-%m-%d') AS TIMESTAMP)
+    GROUP BY Distributor_Code, Distributor_name
+)
+
+SELECT
+    ps.Distributor_Code,
+    ps.Distributor_Name,
+    ps.total_primary_sales,
+    ss.total_secondary_sales,
+    CAST(ss.total_secondary_sales AS DOUBLE) / NULLIF(ps.total_primary_sales, 0) AS primary_to_secondary_ratio
+FROM primary_sales ps
+INNER JOIN secondary_sales ss
+    ON ps.Distributor_Code = ss.Distributor_Code
+    AND ps.Distributor_Name = ss.Distributor_Name
+    AND ps.join_key = ss.join_key
+WHERE
+    CAST(ss.total_secondary_sales AS DOUBLE) / NULLIF(ps.total_primary_sales, 0) < 0.5
+ORDER BY primary_to_secondary_ratio ASC"
+20250828105128_ccd452c2-757b-4ef4-b272-1e665eab38e0,"WITH
+current_quarter_sales AS (
+    SELECT
+        SUM(CAST(Amount AS DOUBLE)) AS current_quarter_sale_value,
+        'dummy' AS join_key
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm
+    WHERE
+        Universal_State = 'GUJARAT'
+        AND CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-%d') AS TIMESTAMP)
+            BETWEEN CAST(DATE_FORMAT(DATE_TRUNC('quarter', CURRENT_DATE), '%Y-%m-%d') AS TIMESTAMP)
+            AND CAST(DATE_FORMAT(CURRENT_DATE, '%Y-%m-%d') AS TIMESTAMP)
+),
+previous_quarter_sales AS (
+    SELECT
+        SUM(CAST(Amount AS DOUBLE)) AS previous_quarter_sale_value,
+        'dummy' AS join_key
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm
+    WHERE
+        Universal_State = 'GUJARAT'
+        AND CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-%d') AS TIMESTAMP)
+            BETWEEN CAST(DATE_FORMAT(DATE_TRUNC('quarter', CURRENT_DATE - INTERVAL '3' MONTH), '%Y-%m-%d') AS TIMESTAMP)
+            AND CAST(DATE_FORMAT(CURRENT_DATE - INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+),
+last_year_quarter_sales AS (
+    SELECT
+        SUM(CAST(Amount AS DOUBLE)) AS last_year_quarter_sale_value,
+        'dummy' AS join_key
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm
+    WHERE
+        Universal_State = 'GUJARAT'
+        AND CAST(DATE_FORMAT(Invoice_Date, '%Y-%m-%d') AS TIMESTAMP)
+            BETWEEN CAST(DATE_FORMAT(DATE_TRUNC('quarter', CURRENT_DATE - INTERVAL '1' YEAR), '%Y-%m-%d') AS TIMESTAMP)
+            AND CAST(DATE_FORMAT(CURRENT_DATE - INTERVAL '1' YEAR, '%Y-%m-%d') AS TIMESTAMP)
+)
+SELECT
+    cqs.current_quarter_sale_value AS total_primary_sale_value,
+    ((CAST(cqs.current_quarter_sale_value AS DOUBLE) - CAST(pqs.previous_quarter_sale_value AS DOUBLE)) / NULLIF(CAST(pqs.previous_quarter_sale_value AS DOUBLE), 0)) * 100 AS gopp_percentage,
+    ((CAST(cqs.current_quarter_sale_value AS DOUBLE) - CAST(lyqs.last_year_quarter_sale_value AS DOUBLE)) / NULLIF(CAST(lyqs.last_year_quarter_sale_value AS DOUBLE), 0)) * 100 AS goly_percentage
+FROM current_quarter_sales cqs
+INNER JOIN previous_quarter_sales pqs ON cqs.join_key = pqs.join_key
+INNER JOIN last_year_quarter_sales lyqs ON cqs.join_key = lyqs.join_key"
+20250828105435_fa3090ba-9433-44de-9fd6-99d835a95607,"SELECT
+    COUNT(DISTINCT Party_Code) AS retailer_count -- Number of unique retailers with secondary sales > 0
+FROM mysql.analyticsdev.retailer_item_performance_monthly_insights386
+WHERE
+    Universal_State = 'GUJARAT' -- FILTER: Exact match as per actual values
+    AND Budget_Subgroup = 'BONDTITE FAST AND CLEAR TUBE' -- FILTER: Exact match as per actual values
+    -- Fiscal Q1: April 1 to June 30 of current fiscal year (2025-04-01 to 2025-06-30)
+    AND CAST(DATE_FORMAT(Bill_Date, '%Y-%m-01') AS TIMESTAMP)
+        BETWEEN CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH, '%Y-%m-%d') AS TIMESTAMP)
+        AND CAST(DATE_FORMAT(DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '5' MONTH + INTERVAL '29' DAY, '%Y-%m-%d') AS TIMESTAMP)
+    AND CAST(Secondary_Sales AS DOUBLE) > 0 -- Only retailers with secondary sales > 0"
+20250829081821_a1dfb2c9-32fb-46f6-b867-614b43888dd9,"WITH
+-- Current Fiscal Year July Start and End
+july_current_fy_start AS (
+    SELECT
+        CAST(DATE_FORMAT(
+            DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '6' MONTH, '%Y-%m-01'
+        ) AS TIMESTAMP) AS start_date
+),
+july_current_fy_end AS (
+    SELECT
+        CAST(DATE_FORMAT(
+            DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '6' MONTH + INTERVAL '1' MONTH - INTERVAL '1' DAY, '%Y-%m-%d'
+        ) AS TIMESTAMP) AS end_date
+),
+-- Previous Fiscal Year July Start and End
+july_previous_fy_start AS (
+    SELECT
+        CAST(DATE_FORMAT(
+            DATE_TRUNC('year', CURRENT_DATE) - INTERVAL '1' YEAR + INTERVAL '6' MONTH, '%Y-%m-01'
+        ) AS TIMESTAMP) AS start_date
+),
+july_previous_fy_end AS (
+    SELECT
+        CAST(DATE_FORMAT(
+            DATE_TRUNC('year', CURRENT_DATE) - INTERVAL '1' YEAR + INTERVAL '6' MONTH + INTERVAL '1' MONTH - INTERVAL '1' DAY, '%Y-%m-%d'
+        ) AS TIMESTAMP) AS end_date
+),
+-- Current FY July Sales
+july_current_fy_sales AS (
+    SELECT
+        Budget_Subgroup,
+        SUM(CAST(Amount AS DOUBLE)) AS sale_value_current_july
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm
+    WHERE
+        (
+            lower(Budget_Subgroup) = 'bondtite fast and clear tube'
+            OR
+            lower(Budget_Subgroup) = 'bondtite fast and clear container'
+        )
+        AND invoice_date BETWEEN
+            (SELECT start_date FROM july_current_fy_start)
+            AND
+            (SELECT end_date FROM july_current_fy_end)
+    GROUP BY Budget_Subgroup
+),
+-- Previous FY July Sales
+july_previous_fy_sales AS (
+    SELECT
+        Budget_Subgroup,
+        SUM(CAST(Amount AS DOUBLE)) AS sale_value_previous_july
+    FROM mysql.analyticsdev.sap_invoice_sales_with_asm
+    WHERE
+        (
+            lower(Budget_Subgroup) = 'bondtite fast and clear tube'
+            OR
+            lower(Budget_Subgroup) = 'bondtite fast and clear container'
+        )
+        AND invoice_date BETWEEN
+            (SELECT start_date FROM july_previous_fy_start)
+            AND
+            (SELECT end_date FROM july_previous_fy_end)
+    GROUP BY Budget_Subgroup
+)
+SELECT
+    curr.Budget_Subgroup,
+    curr.sale_value_current_july,
+    prev.sale_value_previous_july,
+    (
+        (CAST(curr.sale_value_current_july AS DOUBLE) - CAST(prev.sale_value_previous_july AS DOUBLE))
+        / NULLIF(CAST(prev.sale_value_previous_july AS DOUBLE), 0)
+    ) * 100 AS goly_percentage
+FROM july_current_fy_sales curr
+LEFT JOIN july_previous_fy_sales prev
+    ON curr.Budget_Subgroup = prev.Budget_Subgroup
+ORDER BY curr.Budget_Subgroup"
+20250825080428_99051564-bb69-4caa-b6cd-cb2bb6470e26,"SELECT
+    Division_Name,
+    -- July 2025: Count of distinct billed outlets with A+ and Regular classification
+    COUNT(DISTINCT CASE
+        WHEN
+            updated_regularity_ason = 'Regular'
+            AND internal_classification_ason = 'A+'
+            AND CAST(Secondary_Sales AS DOUBLE) > 0
+            AND DATE_FORMAT(Bill_Date, '%Y-%m') = '2025-07'
+        THEN Party_Code
+        ELSE NULL
+    END) AS billed_outlets_july_2025,
+    -- June 2025: Count of distinct billed outlets with A+ and Regular classification
+    COUNT(DISTINCT CASE
+        WHEN
+            updated_regularity_ason = 'Regular'
+            AND internal_classification_ason = 'A+'
+            AND CAST(Secondary_Sales AS DOUBLE) > 0
+            AND DATE_FORMAT(Bill_Date, '%Y-%m') = '2025-06'
+        THEN Party_Code
+        ELSE NULL
+    END) AS billed_outlets_june_2025
+FROM
+    mysql.analyticsdev.retailer_performance_monthly_insights386
+WHERE
+    DATE_FORMAT(Bill_Date, '%Y-%m') IN ('2025-07', '2025-06')
+GROUP BY
+    Division_Name
+ORDER BY
+    Division_Name"
+20250825103050_8230d9ec-f5c0-4749-9331-86d709ae32d2,"SELECT
+    'Q1' AS fiscal_quarter,
+    SUM(CAST(ripmi.Secondary_Sales AS DOUBLE)) AS secondary_sales_value,
+    COUNT(DISTINCT ripmi.Party_Code) AS reach
+FROM mysql.analyticsdev.retailer_item_performance_monthly_insights386 ripmi
+WHERE
+    (
+        ripmi.Product_Name = 'BONDTITE SUPER STRENGTH 1.8 KG (S)'
+        OR ripmi.Product_Name = 'BONDTITE SUPER STRENGTH 1.8 KG (V)'
+    )
+    AND ripmi.Universal_State = 'GUJARAT'
+    AND CAST(ripmi.Bill_Date AS DATE) BETWEEN
+        DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '3' MONTH -- Q1 Start: April 1 of current FY
+        AND
+        DATE_TRUNC('year', CURRENT_DATE) + INTERVAL '6' MONTH - INTERVAL '1' DAY -- Q1 End: June 30 of current FY
+    AND CAST(ripmi.Secondary_Sales AS DOUBLE) > 0"
